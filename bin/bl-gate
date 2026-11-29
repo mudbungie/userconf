@@ -10,7 +10,15 @@
 # (or `scripts/check`); the noodlezoo builder runs them on the staged tree and
 # signs a bl-speculate verdict; bl-remote-gate brings it home. Three steps:
 #   1. leak-scan here, iff the Makefile has the target — cheap, and the one
-#      thing that must never leave the box unscanned;
+#      thing that must never leave the box unscanned. A plain `git commit` on
+#      a `work/<id>` branch stops here (ops bl-07d8): that tree cannot reach
+#      the mainline except through `bl close`, which gates it in full, so the
+#      builder runs once per delivery, not once per WIP or merge commit. It
+#      stops only on positive evidence, all three at once: git's commit set
+#      GIT_INDEX_FILE (bl-delivery calls the hook directly and does not);
+#      no BALLS_PLUGIN_NAME (bl-delivery's close sets it); HEAD is work/*.
+#      Anything else — a close, a mainline or detached commit, a direct run —
+#      takes the full gate;
 #   2. `bl-speculate check` — a verified verdict for this exact tree under
 #      this toolchain already passed: done;
 #   3. `bl-remote-gate` — its exit is the gate's exit (0 pass, 1 the builder
@@ -25,6 +33,10 @@
 # rust-toolchain.toml pin, so the string is byte-identical on both sides.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+work_commit=false
+if [ -n "${GIT_INDEX_FILE-}" ] && [ -z "${BALLS_PLUGIN_NAME-}" ]; then
+  case "$(git symbolic-ref -q --short HEAD || true)" in work/*) work_commit=true ;; esac
+fi
 # Hook env (GIT_INDEX_FILE et al.) would point the tools at a temporary index.
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
@@ -44,6 +56,10 @@ export BALLS_TOOLCHAIN
 if make -n leak-scan >/dev/null 2>&1; then
   echo "gate: leak-scan (make leak-scan)..." >&2
   make leak-scan >&2
+fi
+if $work_commit; then
+  echo "gate: commit on a work branch — leak-scan only; the full gate runs at bl close." >&2
+  exit 0
 fi
 
 if bl-speculate check; then

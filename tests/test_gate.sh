@@ -95,3 +95,38 @@ test_gate_without_a_toolchain_refuses() {
     assert_not_contains "$(cat "$GATE_LOG" 2>/dev/null)" "bl-remote-gate" "nothing was submitted"
     teardown
 }
+
+# A plain commit on work/<id> (ops bl-07d8): git sets GIT_INDEX_FILE, no balls
+# plugin is running, HEAD is work/*. All three, or the full gate.
+_work_gate() { # $1 = branch, $2 = GIT_INDEX_FILE ("" unsets), $3 = BALLS_PLUGIN_NAME ("" unsets)
+    git checkout -q -B "$1"
+    local env_args=(-u GIT_INDEX_FILE -u BALLS_PLUGIN_NAME)
+    [ -n "$2" ] && env_args+=("GIT_INDEX_FILE=$2")
+    [ -n "$3" ] && env_args+=("BALLS_PLUGIN_NAME=$3")
+    : > "$GATE_LOG"
+    RC=0; env "${env_args[@]}" "$REPO_ROOT/bin/bl-gate" > "$TEST_DIR/out" 2> "$TEST_DIR/err" || RC=$?
+}
+
+test_gate_work_branch_commit_is_leak_scan_only() {
+    echo "=== Testing bl-gate: a plain commit on work/<id> runs leak-scan, not the builder ==="
+    setup; _gate_sandbox
+    printf 'leak-scan:\n\t@echo scanned > "%s/scanned"\n' "$TEST_DIR" > Makefile
+    _work_gate work/bl-0000 "$PWD/.git/index" ""
+    assert_equals 0 "$RC" "exit 0"
+    assert_true "$([ -f "$TEST_DIR/scanned" ]; echo $?)" "leak-scan still ran"
+    assert_not_contains "$(cat "$GATE_LOG")" "bl-" "neither bl-speculate nor bl-remote-gate was called"
+    assert_contains "$(cat "$TEST_DIR/err")" "full gate runs at bl close" "says so"
+    teardown
+}
+
+test_gate_without_all_three_signals_is_the_full_gate() {
+    echo "=== Testing bl-gate: a close, a mainline commit, or a direct run is the full gate ==="
+    setup; _gate_sandbox
+    _work_gate work/bl-0000 "$PWD/.git/index" bl-delivery
+    assert_contains "$(cat "$GATE_LOG")" "bl-remote-gate" "under a balls plugin (bl close)"
+    _work_gate work/bl-0000 "" ""
+    assert_contains "$(cat "$GATE_LOG")" "bl-remote-gate" "not called by git commit"
+    _work_gate main "$PWD/.git/index" ""
+    assert_contains "$(cat "$GATE_LOG")" "bl-remote-gate" "on the mainline"
+    teardown
+}
